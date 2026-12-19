@@ -1,16 +1,46 @@
-import * as THREE from 'three';
-import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
-import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
-import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
-import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+const LOOP_MS = 12500;
+const canvas = document.querySelector("canvas");
+const context = canvas.getContext("webgl2");
+const render = context ? createLandscape(canvas, context) : createFallback(canvas);
 
-// Coordinates use the inner radius of the disk as one unit.
-const canvas=document.querySelector('canvas');
-const renderer=new THREE.WebGLRenderer({canvas,antialias:false});
-const scene=new THREE.Scene(), camera=new THREE.OrthographicCamera(-1,1,1,-1,0,2);
-camera.position.z=1;
-const clock={value:0}, ratio=16/9;
-const common=`
+let elapsed = 0;
+let last = performance.now();
+let paused = false;
+let nextFrame;
+
+function draw(now) {
+  elapsed = (elapsed + Math.max(0, now - last)) % LOOP_MS;
+  last = now;
+  render(elapsed / LOOP_MS);
+  if (!paused) nextFrame = requestAnimationFrame(draw);
+}
+function toggle() {
+  paused = !paused;
+  if (paused) cancelAnimationFrame(nextFrame);
+  else {
+    last = performance.now();
+    nextFrame = requestAnimationFrame(draw);
+  }
+}
+canvas.addEventListener("click", toggle);
+window.addEventListener("keydown", (event) => {
+  if (event.code === "Space") {
+    event.preventDefault();
+    if (!event.repeat) toggle();
+  }
+});
+draw(last);
+
+function createLandscape(canvas, context) {
+  const { EffectComposer, RenderPass, UnrealBloomPass, OutputPass } = THREE;
+  const renderer = new THREE.WebGLRenderer({ canvas, context });
+  const scene = new THREE.Scene(),
+    camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
+  camera.position.z = 1;
+  const phaseUniform = { value: 0 },
+    ratio = 16 / 9;
+  // Shader coordinates use the shadow radius as one unit.
+  const common = `
 uniform float phase;
 const float TAU=6.28318530718;
 const vec2 center=vec2(.41,.06);
@@ -27,10 +57,14 @@ float noise(vec2 p){
 }
 vec3 heat(float e){return vec3(1.55*e,.45*e+.37*e*e,.12*e+.26*e*e);}
 `;
-const surface=new THREE.ShaderMaterial({
- uniforms:{phase:clock},depthWrite:false,depthTest:false,
- vertexShader:`varying vec2 v;void main(){v=position.xy*vec2(3.2,1.8);gl_Position=vec4(position.xy,0.,1.);}`,
- fragmentShader:common+`
+  const surface = new THREE.ShaderMaterial({
+    uniforms: { phase: phaseUniform },
+    depthWrite: false,
+    depthTest: false,
+    vertexShader: `varying vec2 v;void main(){v=position.xy*vec2(3.2,1.8);gl_Position=vec4(position.xy,0.,1.);}`,
+    fragmentShader:
+      common +
+      `
  varying vec2 v;
  float stars(vec2 p,float n){
   vec2 cell=floor(p*n),uv=fract(p*n)-.5;
@@ -97,31 +131,49 @@ const surface=new THREE.ShaderMaterial({
   float sun=max(0.,dot(normal,vec2(.61,.79)));
   col=mix(vec3(.0008,.0007,.002)+vec3(.23,.081,.028)*pow(sun,4.)*exp(-abs(m-.127)*95.),col,smoothstep(.125,.129,m));
   gl_FragColor=vec4(col,1.);
- }`
-});
-const backdrop=new THREE.Mesh(new THREE.PlaneGeometry(2,2),surface);
-backdrop.renderOrder=-1;scene.add(backdrop);
+ }`,
+  });
+  const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), surface);
+  backdrop.renderOrder = -1;
+  scene.add(backdrop);
 
-// Each group of streaks has a shared phase and speed. Sample the same
-// trajectory at successive earlier times to draw a tapered history.
-const geometry=new THREE.BufferGeometry(),data=[],verts=[];
-let seed=2296;
-function random(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
-for(let i=0;i<530;i++){
- const type=i<155?0:i<301?1:2, start=random(),band=random(),speed=type===2?1:band<.32?2:1;
- for(let j=0;j<11;j++){
-  const b=band+(random()-.5)*.035,s=start+.035*(random()-.5),strength=random()**3;
-  for(let k=0;k<8;k++)for(let n=0;n<2;n++){
-   data.push(s,b,speed,type);verts.push((k+n)/8,strength,random()*.00001);
+  // Each group of streaks has a shared phase and speed. Sample the same
+  // trajectory at successive earlier times to draw a tapered history.
+  const geometry = new THREE.BufferGeometry(),
+    data = [],
+    verts = [];
+  let seed = 2296;
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
   }
- }
-}
-geometry.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
-geometry.setAttribute('orbit',new THREE.Float32BufferAttribute(data,4));
-const streaks=new THREE.ShaderMaterial({
- transparent:true,depthTest:false,depthWrite:false,blending:THREE.AdditiveBlending,
- uniforms:{phase:clock},
- vertexShader:common+`
+  for (let i = 0; i < 530; i++) {
+    const type = i < 155 ? 0 : i < 301 ? 1 : 2,
+      start = random(),
+      band = random(),
+      speed = type === 2 ? 1 : band < 0.32 ? 2 : 1;
+    for (let j = 0; j < 11; j++) {
+      const b = band + (random() - 0.5) * 0.035,
+        s = start + 0.035 * (random() - 0.5),
+        strength = random() ** 3;
+      for (let k = 0; k < 8; k++)
+        for (let n = 0; n < 2; n++) {
+          data.push(s, b, speed, type);
+          verts.push((k + n) / 8, strength, 0);
+        }
+    }
+  }
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+  geometry.setAttribute("orbit", new THREE.Float32BufferAttribute(data, 4));
+  const streaks = new THREE.ShaderMaterial({
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { phase: phaseUniform },
+    vertexShader:
+      common +
+      `
  attribute vec4 orbit;varying float power;varying vec2 location;
  void main(){
   float tail=position.x,b=orbit.y;
@@ -158,34 +210,32 @@ const streaks=new THREE.ShaderMaterial({
   power=(orbit.w>1.5?.69:.44)*alpha*position.y*(1.-tail)*(.7+.3*wave);
   gl_Position=vec4(location/vec2(3.2,1.8),0.,1.);
  }`,
- fragmentShader:common+`varying float power;varying vec2 location;
- void main(){if(distance(location,moon)<.127)discard;gl_FragColor=vec4(1.,.59,.31,power);}`
-});
-const plasma=new THREE.LineSegments(geometry,streaks);plasma.frustumCulled=false;scene.add(plasma);
-const composer=new EffectComposer(renderer);
-composer.addPass(new RenderPass(scene,camera));
-composer.addPass(new UnrealBloomPass(new THREE.Vector2(960,540),.023,.06,.85));
-composer.addPass(new OutputPass());
-function resize(){
- const w=Math.min(1920,Math.round(canvas.clientWidth*devicePixelRatio));
- renderer.setSize(w,Math.round(w/ratio),false);
- composer.setSize(w,Math.round(w/ratio));
+    fragmentShader:
+      common +
+      `varying float power;varying vec2 location;
+ void main(){if(distance(location,moon)<.127)discard;gl_FragColor=vec4(1.,.59,.31,power);}`,
+  });
+  const plasma = new THREE.LineSegments(geometry, streaks);
+  plasma.frustumCulled = false;
+  scene.add(plasma);
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(960, 540), 0.023, 0.06, 0.85));
+  composer.addPass(new OutputPass());
+  function resize() {
+    const w = Math.min(1920, Math.round(canvas.clientWidth * devicePixelRatio));
+    renderer.setSize(w, Math.round(w / ratio), false);
+    composer.setSize(w, Math.round(w / ratio));
+  }
+
+  function display(progress) {
+    phaseUniform.value = progress * 2 * Math.PI;
+    composer.render();
+  }
+  resize();
+  window.addEventListener("resize", () => {
+    resize();
+    if (paused) display(elapsed / LOOP_MS);
+  });
+  return display;
 }
-resize();addEventListener('resize',resize);
-let paused=false,elapsed=0,last=performance.now();
-function toggle(){paused=!paused}
-canvas.onclick=toggle;
-onkeydown=e=>{if(e.code==='Space'){e.preventDefault();toggle()}};
-function draw(now){
- if(!paused)elapsed=(elapsed+(now-last)*0.8)%10000;
- last=now;clock.value=elapsed*Math.PI/5000;
- composer.render();requestAnimationFrame(draw);
-}
-draw(last);
-
-
-
-
-
-
-
